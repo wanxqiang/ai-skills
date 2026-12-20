@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$Target = "D:\GitHub十大开源AI神器",
     [string[]]$Only = @(),
     [switch]$Direct
@@ -33,7 +33,14 @@ if (-not (Test-Path -LiteralPath $Target)) {
 
 $failed = @()
 foreach ($r in $repos) {
-    if ($Only.Count -gt 0 -and ($Only -notcontains $r.Id)) { continue }
+    if ($Only.Count -gt 0) {
+        $matched = $false
+        foreach ($o in $Only) {
+            $oStr = "$o".Trim()
+            if ($oStr -eq $r.Id -or $oStr.TrimStart('0') -eq $r.Id.TrimStart('0')) { $matched = $true; break }
+        }
+        if (-not $matched) { continue }
+    }
 
     $dest = Join-Path $Target ("{0}-{1}" -f $r.Id, $r.Name)
     if (Test-Path -LiteralPath (Join-Path $dest ".git")) {
@@ -41,17 +48,34 @@ foreach ($r in $repos) {
         continue
     }
 
-    $urls = if ($Direct) {
-        @($r.Url + ".git")
+    if ($Direct) {
+        $urls = @($r.Url + ".git")
     } else {
-        @("https://gh-proxy.com/" + $r.Url + ".git", $r.Url + ".git")
+        $urls = @(("https://gh-proxy.com/" + $r.Url + ".git"), ($r.Url + ".git"))
     }
 
     $ok = $false
     foreach ($u in $urls) {
         Write-Host "[clone] $($r.Name) <- $u"
-        & git -c core.longpaths=true clone --depth 1 --quiet $u $dest
-        if ($LASTEXITCODE -eq 0) { $ok = $true; break }
+        $code = 1
+        $savedGlobal = $env:GIT_CONFIG_GLOBAL
+        $tempCfg = $null
+        if ($u -like 'https://github.com/*') {
+            # Ignore global url.*.insteadOf rewrites (e.g. bgithub.xyz) for direct GitHub attempts.
+            $tempCfg = Join-Path $env:TEMP ("ai-skills-gitcfg-" + [guid]::NewGuid().ToString('N'))
+            Set-Content -LiteralPath $tempCfg -Value '' -Encoding ASCII
+            $env:GIT_CONFIG_GLOBAL = $tempCfg
+        }
+        try {
+            & git -c core.longpaths=true clone --depth 1 --quiet $u $dest
+            $code = $LASTEXITCODE
+        } finally {
+            if ($tempCfg) {
+                $env:GIT_CONFIG_GLOBAL = $savedGlobal
+                Remove-Item -LiteralPath $tempCfg -Force -ErrorAction SilentlyContinue
+            }
+        }
+        if ($code -eq 0) { $ok = $true; break }
         Write-Host "[retry] $($r.Name) failed, trying next URL..."
         if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Recurse -Force }
     }
